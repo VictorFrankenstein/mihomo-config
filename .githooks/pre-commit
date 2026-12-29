@@ -1,0 +1,10 @@
+#!/bin/sh
+# Run by git before every commit. Blocks credentials / private network info / non-empty proxies.
+PY="python"
+if ! command -v "$PY" >/dev/null 2>&1; then
+  PY="python3"
+fi
+if ! "$PY" tools/check_secrets.py --staged; then
+  echo "pre-commit: blocked by check_secrets.py" >&2
+  exit 1
+fi

@@ -1,0 +1,58 @@
+# 链路与设计说明
+
+## 1. 数据流
+
+```text
+Sub-Store (<sub-store-host>, v2.46.1)
+  ├─ 4 个上游订阅 (VT_US / NCloud / Zgo_US / CloudCone_US)
+  ├─ collection: cc_subst (Quick Setting + Sort)
+  ├─ file: mihomoConfig, sourceType=remote → GitHub raw 拉本仓库模板
+  │        处理链: Add Proxies From Subscription (collection=cc_subst, position=replace)
+  └─ /share/file/<name>?token=…  → 返回完整配置（proxies 已注入）
+            │
+            ▼
+OpenClash (<router>, Mihomo Meta alpha-smart-gadf3ad0)
+  └─ 下载订阅 → /etc/openclash/config/*.yaml → yml_change.sh 改写 → /etc/openclash/substore.yaml → mihomo 运行
+            │
+            ▼
+AdGuardHome :53 → 127.0.0.1:7874 (mihomo DNS) → 国内解析器 / 代理节点远端解析
+```
+
+非 Clash 客户端继续用 `/share/col/cc_subst/<target>` 拿节点列表，不共用 file share 的 URL。
+
+## 2. 为什么模板可以放在上游 / 由 OpenClash 保留
+
+- Sub-Store 2.46.1 原生输出（`/share/col/:name/:target`）只有节点，没有 `proxy-groups` 和 `rules`。
+- 它的「文件 / mihomo 配置 (mihomoConfig)」类型 + `Add Proxies From Subscription` 操作符可以把 collection 节点注入模板的 `proxies` 字段，因此完整配置可以由上游产出，117 不再需要本地 subconverter 那一跳。
+- OpenClash 生成配置时（`/usr/share/openclash/yml_change.sh`）：
+  - `enable_custom_dns=0` 且 `append_wan_dns=0` 时，不改写 `dns.nameserver` / `dns.fallback`；仅当模板 `nameserver` 为空才填默认值（`[114,119,8.8.8.8,1.1.1.1]` + Cloudflare/Google DoH）。
+  - 模板提供 `proxy-server-nameserver` / `default-nameserver` 时不会被默认值覆盖。
+  - `custom_fakeip_filter=1` 时会把 `/etc/openclash/custom/openclash_custom_fake_filter.list`（179 行，含国外域名）`unshift` 进模板的 `fake-ip-filter`；因此部署时必须置 `0`，以模板自带列表为准。
+  - `enhanced-mode`、`fake-ip-range`、`listen`、`respect-rules` 始终由 OpenClash 从 uci 覆盖写入。
+
+## 3. DNS 设计（2026-12-30）
+
+目标：本地不查询任何国外 DNS；走代理的国外域名由代理节点远端解析。
+
+- `enhanced-mode: fake-ip`：客户端拿到 `198.18.0.0/16` 假地址，mihomo 按域名匹配规则后把域名原样交给节点。
+- `nameserver` 仅国内：`https://1.12.12.12/dns-query`、`https://120.53.53.53/dns-query`、`223.5.5.5`、`119.29.29.29`；不配置 `fallback`。
+- `GEOIP,CN,🎯 全球直连,no-resolve`：未知域名不再为匹配 GEOIP 触发本地解析，直接落到 `MATCH → 🐟 漏网之鱼` 走代理。
+  - 取舍：不在 `ChinaDomain.list` 里的 CN 长尾域名会走代理；IP 字面量连接仍按 `GEOIP,CN` 直连。
+- `fake-ip-filter` 只保留内网、国内账号/音乐/视频/银行、NTP、STUN；国外服务域名一律不列，避免被国内 DNS 解析。
+- `proxy-server-nameserver` 用国内解析器解析节点域名（节点 bootstrap 必需，不涉及用户访问的域名）。
+- `respect-rules: true` 下，DNS 上游连接按规则走：国内解析器命中 `GEOIP,CN` → DIRECT。
+
+## 4. 与 ACL4SSR Online Full 的差异
+
+| 原 ini | 模板 |
+|---|---|
+| `select .*` 枚举全部节点 | `include-all-proxies: true` |
+| 正则成员（地区组、网易音乐、奈飞节点） | `include-all-proxies: true` + `filter: "(港\|HK\|…)"` |
+| 规则集语法 `ruleset=` | `rule-providers`（`behavior: classical` + `format: text`）+ `RULE-SET` 规则 |
+| `GEOIP,CN` 默认会触发解析 | 追加 `no-resolve`，配合 fake-ip 避免本地 DNS 泄露 |
+
+## 5. 约束
+
+- 模板不含 `hosts`、`external-controller`、`secret`、`tun`、`listeners`，这些由 OpenClash 管理。
+- `proxies: []` 永远是占位；节点注入由 Sub-Store 在运行时完成。
+- 规则数据只引用 ACL4SSR URL，不复制 `.list` 内容，因此上游规则更新自动生效，组定义与规则顺序由本仓库维护。

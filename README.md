@@ -1,0 +1,72 @@
+# mihomo-config
+
+自维护的 mihomo (Clash.Meta) 配置模板，用于 OpenClash 订阅链路：
+
+- **结构自维护**：全局项、DNS、31 个 rule-provider、29 个策略组、33 条规则，都在本仓库的模板里。
+- **数据引用 ACL4SSR**：规则集 `.list` 直接指向 `ACL4SSR/ACL4SSR`，自动跟随上游更新，本仓库不复制规则内容。
+- **节点不落库**：`proxies: []` 只是占位，运行时由 Sub-Store 的「Add Nodes From Subscription」从 collection 注入。
+- **DNS 策略**：本地只保留国内解析器，不配置任何国外 DNS；国外域名在 fake-ip 模式下交给代理节点远端解析。
+
+## 目录结构
+
+```text
+mihomo-config/
+├─ README.md                     本文件：项目说明、目录结构、用法与约束
+├─ .gitignore                    忽略生成物、本地覆盖配置、缓存与凭据文件
+├─ .gitattributes                统一换行符（YAML / 脚本一律 LF）
+├─ .githooks/
+│  └─ pre-commit                 提交前调用 tools/check_secrets.py 扫描暂存文件
+├─ templates/
+│  └─ mihomo-template.yaml       唯一主模板（723 行）：dns / proxies 占位 / rule-providers / proxy-groups / rules
+├─ docs/
+│  ├─ architecture.md            链路与设计说明：数据流、OpenClash 生成配置时保留/覆盖哪些字段、DNS 设计
+│  ├─ deployment.md              部署手册：Sub-Store「文件」+ GitHub raw + file token + OpenClash uci 改动与验收
+│  └─ security.md                公开仓库隐私红线：哪些字段绝不能提交、扫描规则、git 历史注意事项
+└─ tools/
+   └─ check_secrets.py           无第三方依赖的敏感信息扫描器（pre-commit 与手动均可运行）
+```
+
+## 模板内容概览
+
+| 段 | 内容 |
+|---|---|
+| 全局 | `mixed-port: 7890`、`mode: rule`、`allow-lan: false`、`ipv6: false`、`unified-delay`、`tcp-concurrent` |
+| `proxies` | `[]` 占位，运行时替换为订阅节点 |
+| `dns` | 国内 only：`nameserver` = DNSPod DoH (`1.12.12.12` / `120.53.53.53`) + UDP `223.5.5.5` / `119.29.29.29`；无 `fallback`；`proxy-server-nameserver` / `default-nameserver` 同为国内；精简版 `fake-ip-filter`（内网 / 国内服务 / NTP / STUN） |
+| `rule-providers` | 31 个 ACL4SSR `.list`，`behavior: classical` + `format: text` + `interval: 86400` |
+| `proxy-groups` | 29 个组，组名、顺序、成员与 ACL4SSR Online Full 对齐；节点枚举改为 `include-all-proxies` + `filter` |
+| `rules` | 31 条 `RULE-SET` + `GEOIP,CN,🎯 全球直连,no-resolve` + `MATCH,🐟 漏网之鱼` |
+
+## 用法
+
+1. 仓库推到 GitHub（公开即可，模板本身不含个人敏感信息，红线见 `docs/security.md`）。
+2. Sub-Store 新建「文件 / mihomo 配置 (mihomoConfig)」，`sourceType=remote` 指向模板的 raw 地址；处理链加「Add Nodes From Subscription」，`sourceType=collection`、`sourceName=cc_subst`、`position=replace`。
+3. 用 file token 生成 `/share/file/<名字>?token=…`，填进 OpenClash 订阅地址，并关闭 OpenClash 的订阅转换。
+4. OpenClash 侧必须同时满足：`enable_custom_dns=0`、`custom_fakeip_filter=0`、`enable_respect_rules=1`（原因与步骤见 `docs/deployment.md`）。
+
+## 本地校验
+
+```bash
+# 敏感信息扫描（默认扫描已跟踪文件）
+python tools/check_secrets.py
+
+# 启用提交钩子
+git config core.hooksPath .githooks
+```
+
+模板语法校验在路由器上用 mihomo 内核执行：
+
+```sh
+clash -t -d /tmp/tplcheck -f mihomo-template.yaml
+```
+
+## 约定
+
+- 节点凭据（server / uuid / password / token）永不进仓库，模板只留 `proxies: []`。
+- 不写 `hosts` / `external-controller` / `secret` / `tun`，这些交给 OpenClash 管理，也避免带出内网信息。
+- 规则数据只引用 URL，不复制 `.list` 内容。
+- 修改模板后必须重新用 mihomo `-t` 校验，再提交。
+
+## 来源与许可
+
+模板结构参考 `ACL4SSR/ACL4SSR` 的 `ACL4SSR_Online_Full.ini`（2026-12-29 版）翻译为 mihomo 原生语法；规则数据不随本仓库分发。本仓库暂未声明许可证。

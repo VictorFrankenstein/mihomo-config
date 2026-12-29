@@ -1,0 +1,24 @@
+# 运行时生成物 / 缓存（绝不入库）
+*.log
+*.db
+/tmp/
+/cache/
+/ruleset/
+/rule_provider/
+
+# 本地覆盖配置 / 凭据（可能含节点或内网信息）
+*.local.yaml
+*.local.yml
+/config/
+/secrets/
+.env
+.env.*
+
+# Python / 编辑器 / 操作系统
+__pycache__/
+*.pyc
+.venv/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
