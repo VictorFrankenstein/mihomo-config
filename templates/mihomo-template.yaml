@@ -688,12 +688,6 @@ proxy-groups:
 # 规则：顺序与 ACL4SSR Online Full 一致
 # -----------------------------------------------------------------------------
 rules:
-  # WebRTC / STUN：统一走代理，避免国内 STUN 服务器（stun.miwifi.com、stun.chat.bilibili.com 等）
-  # 被 lan / bilibilihmt 规则判成直连，导致 STUN 回包暴露家宽公网 IP
-  - AND,((NETWORK,UDP),(DST-PORT,3478)),🚀 节点选择
-  - AND,((NETWORK,UDP),(DST-PORT,3479)),🚀 节点选择
-  - AND,((NETWORK,UDP),(DST-PORT,5349)),🚀 节点选择
-  - AND,((NETWORK,UDP),(DST-PORT,19302)),🚀 节点选择
   - RULE-SET,lan,🎯 全球直连
   - RULE-SET,unban,🎯 全球直连
   - RULE-SET,banad,🛑 广告拦截
