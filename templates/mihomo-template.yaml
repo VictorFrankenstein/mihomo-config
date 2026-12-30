@@ -82,8 +82,8 @@ dns:
     #   rules:             - DOMAIN-SUFFIX,example.com,📹 油管视频
     #   nameserver-policy: "+.example.com": ["https://1.1.1.1/dns-query#📹 油管视频"]
     # 只加 rules 不改 policy 无效；改完刷新配置（重建 resolver，清掉旧污染缓存）
-    "rule-set:proxygfwlist":
-      - "https://1.1.1.1/dns-query#🚀 节点选择"
+    # 顺序即优先级（resolver.go matchPolicy 取第一条命中）：proxygfwlist 含 youtube/openai/
+    # netflix/telegram 的 keyword/suffix，必须排最后，否则会抢走专用规则集的域名
     "rule-set:telegram":
       - "https://1.1.1.1/dns-query#📲 电报消息"
     "rule-set:ai,openai":
@@ -96,6 +96,8 @@ dns:
       - "https://1.1.1.1/dns-query#📺 巴哈姆特"
     "rule-set:proxymedia":
       - "https://1.1.1.1/dns-query#🌍 国外媒体"
+    "rule-set:proxygfwlist":
+      - "https://1.1.1.1/dns-query#🚀 节点选择"
   fake-ip-filter-mode: blacklist
   fake-ip-filter:
     # LAN / 本地保留域
