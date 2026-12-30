@@ -30,9 +30,9 @@ AdGuardHome :53 → 127.0.0.1:7874 (mihomo DNS) → 国内解析器 / 代理节�
   - `custom_fakeip_filter=1` 时会把 `/etc/openclash/custom/openclash_custom_fake_filter.list`（179 行，含国外域名）`unshift` 进模板的 `fake-ip-filter`；因此部署时必须置 `0`，以模板自带列表为准。
   - `enhanced-mode`、`fake-ip-range`、`listen`、`respect-rules` 始终由 OpenClash 从 uci 覆盖写入。
 
-## 3. DNS 设计（2026-12-30）
+## 3. DNS 设计（2026-12-30，2026-12-31 补充 UDP 解析路径）
 
-目标：本地不查询任何国外 DNS；走代理的国外域名由代理节点远端解析。
+目标：本地不查询任何国外 DNS；走代理的国外域名由代理节点远端解析；国内域名走国内解析。
 
 - `enhanced-mode: fake-ip`：客户端拿到 `198.18.0.0/16` 假地址，mihomo 按域名匹配规则后把域名原样交给节点。
 - `nameserver` 仅国内：`https://1.12.12.12/dns-query`、`https://120.53.53.53/dns-query`、`223.5.5.5`、`119.29.29.29`；不配置 `fallback`。
@@ -41,6 +41,8 @@ AdGuardHome :53 → 127.0.0.1:7874 (mihomo DNS) → 国内解析器 / 代理节�
 - `fake-ip-filter` 只保留内网、国内账号/音乐/视频/银行、NTP、STUN；国外服务域名一律不列，避免被国内 DNS 解析。
 - `proxy-server-nameserver` 用国内解析器解析节点域名（节点 bootstrap 必需，不涉及用户访问的域名）。
 - `respect-rules: true` 下，DNS 上游连接按规则走：国内解析器命中 `GEOIP,CN` → DIRECT。
+- **UDP 路径例外**：mihomo 的 UDP 出站（vless/vmess/trojan/anytls/hysteria2/tuic/ss 等）在 `ListenPacketContext` 里先调 `Base.ResolveUDP` 本地解析目标域名，再按 IP 发包；因此走代理的 UDP 目标域名（STUN、QUIC 等）仍会查本地 `nameserver`。修复：`nameserver-policy` 把 8 个代理类规则集（`proxygfwlist,telegram,ai,openai,youtube,netflix,bahamut,proxymedia`）指向 `https://1.1.1.1/dns-query#🚀 节点选择`，查询经代理发出，国内 DNS 看不到；直连类规则集与未命中域名（`MATCH`）回落国内 `nameserver`。
+  - 已知边界：`nameserver-policy` 按域名/规则集匹配，不感知策略组当前选择。把某个直连类规则集对应的组手动切成代理时，该规则集域名的 UDP 仍会查国内 DNS；命中 `MATCH` 的未知域名同理。`🚀 节点选择` 被切成 `DIRECT` 时，1.1.1.1 直连在境内不可达，这些域名的 UDP 解析会失败。
 
 ## 4. 与 ACL4SSR Online Full 的差异
 

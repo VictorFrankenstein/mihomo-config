@@ -5,7 +5,7 @@
 - **结构自维护**：全局项、DNS、31 个 rule-provider、29 个策略组、33 条规则，都在本仓库的模板里。
 - **数据引用 ACL4SSR**：规则集 `.list` 直接指向 `ACL4SSR/ACL4SSR`，自动跟随上游更新，本仓库不复制规则内容。
 - **节点不落库**：`proxies: []` 只是占位，运行时由 Sub-Store 的「Add Nodes From Subscription」从 collection 注入。
-- **DNS 策略**：本地只保留国内解析器，不配置任何国外 DNS；国外域名在 fake-ip 模式下交给代理节点远端解析。
+- **DNS 策略**：默认 `nameserver` 只保留国内解析器；走代理的 TCP 域名交给代理节点远端解析；走代理的 UDP 域名（mihomo 出站会先本地解析）经 `nameserver-policy` 改走经代理的境外 DoH（`1.1.1.1#🚀 节点选择`）。
 
 ## 目录结构
 
@@ -32,7 +32,7 @@ mihomo-config/
 |---|---|
 | 全局 | `mixed-port: 7890`、`mode: rule`、`allow-lan: false`、`ipv6: false`、`unified-delay`、`tcp-concurrent` |
 | `proxies` | `[]` 占位，运行时替换为订阅节点 |
-| `dns` | 国内 only：`nameserver` = DNSPod DoH (`1.12.12.12` / `120.53.53.53`) + UDP `223.5.5.5` / `119.29.29.29`；无 `fallback`；`proxy-server-nameserver` / `default-nameserver` 同为国内；精简版 `fake-ip-filter`（内网 / 国内服务 / NTP / STUN） |
+| `dns` | 默认国内：`nameserver` = DNSPod DoH (`1.12.12.12` / `120.53.53.53`) + UDP `223.5.5.5` / `119.29.29.29`；无 `fallback`；`proxy-server-nameserver` / `default-nameserver` 同为国内；`nameserver-policy` 把 8 个代理类规则集指向 `https://1.1.1.1/dns-query#🚀 节点选择`；精简版 `fake-ip-filter`（内网 / 国内服务 / NTP / STUN） |
 | `rule-providers` | 31 个 ACL4SSR `.list`，`behavior: classical` + `format: text` + `interval: 86400` |
 | `proxy-groups` | 29 个组，组名、顺序、成员与 ACL4SSR Online Full 对齐；节点枚举改为 `include-all-proxies` + `filter` |
 | `rules` | 31 条 `RULE-SET` + `GEOIP,CN,🎯 全球直连,no-resolve` + `MATCH,🐟 漏网之鱼` |

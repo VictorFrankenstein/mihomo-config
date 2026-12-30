@@ -8,9 +8,10 @@
 # 约定：
 #   - proxies 永远保持占位，绝不在此文件写任何节点凭据
 #   - 不写 hosts / external-controller / secret —— 由 OpenClash 自己管，避免泄露内网信息
-#   - dns 由本文件维护：本地只留国内解析器，不配 fallback / 国外 DNS；国外域名靠 fake-ip
-#     把域名交给代理节点远端解析。需 OpenClash 侧 enable_custom_dns=0、custom_fakeip_filter=0、
-#     enable_respect_rules=1（详见 dns 段注释）
+#   - dns 由本文件维护：默认 nameserver 只留国内解析器，不配 fallback / 国外 DNS；走代理的 TCP
+#     域名交给代理节点远端解析；走代理的 UDP 域名经 nameserver-policy 指向「经代理的境外 DoH」。
+#     需 OpenClash 侧 enable_custom_dns=0、custom_fakeip_filter=0、enable_respect_rules=1
+#     （详见 dns 段注释）
 #   - 规则数据（31 个 .list）指向 ACL4SSR，自动跟随上游更新；组定义与规则顺序由本文件维护
 #   - 规则来源：ACL4SSR/ACL4SSR master 分支 Clash/config/ACL4SSR_Online_Full.ini（2026-12-29 版）
 # =============================================================================
@@ -26,10 +27,16 @@ tcp-concurrent: true
 proxies: []
 
 # -----------------------------------------------------------------------------
-# DNS：本地只做国内解析；国外域名不在本地解析，由代理节点远端解析
+# DNS：国内域名走国内解析；走代理的域名尽量远端解析，UDP 经代理侧 DoH 解析
 #   - nameserver 只含国内解析器（DNSPod DoH + AliDNS/DNSPod UDP），无 fallback、无 8.8.8.8/1.1.1.1
 #   - proxy-server-nameserver 只解析节点域名，同样只用国内解析器
-#   - fake-ip 模式下走代理的连接把域名原样交给节点，由节点侧 DNS 解析（即"用节点自己的 DNS"）
+#   - fake-ip 模式下走代理的 TCP 连接把域名原样交给节点，由节点侧 DNS 解析（即"用节点自己的 DNS"）
+#   - 例外：mihomo 的 UDP 出站（vless/vmess/trojan/anytls/hysteria2/tuic/ss 等）发包前会先做
+#     本地解析（Base.ResolveUDP），走代理的 UDP 目标域名仍会查本地 DNS。nameserver-policy 把
+#     代理类规则集（proxygfwlist 等 8 个）的域名改指向「经代理的境外 DoH」1.1.1.1#🚀 节点选择，
+#     避免国外 UDP 域名（STUN/QUIC）被国内 DNS 解析；直连类规则集与未命中域名回落国内 nameserver
+#   - 注意：nameserver-policy 按域名/规则集匹配，不感知策略组当前选择；把直连类规则集对应的组
+#     手动切成代理时，该规则集域名的 UDP 仍会查国内 DNS；命中 MATCH 的未知域名同样回落国内 DNS
 #   - 配合 rules 里 `GEOIP,CN,...,no-resolve`：未知域名不再为匹配 GEOIP 触发本地解析，
 #     直接落到 MATCH -> 代理；CN 长尾域名不在 ChinaDomain 列表里时会走代理，属预期取舍
 #   - fake-ip-filter 只保留内网/国内服务/NTP/STUN；国外服务一律不列，否则会被国内 DNS 解析
@@ -55,6 +62,11 @@ dns:
   proxy-server-nameserver:
     - 223.5.5.5
     - 119.29.29.29
+  nameserver-policy:
+    # 走代理的域名：改用经代理的境外 DoH，避免 UDP 出站本地解析时被国内 DNS 看到/污染
+    # 绑定 🚀 节点选择：该组若被切成 DIRECT，1.1.1.1 直连在境内不可达，这些域名的 UDP 解析会失败
+    "rule-set:proxygfwlist,telegram,ai,openai,youtube,netflix,bahamut,proxymedia":
+      - "https://1.1.1.1/dns-query#🚀 节点选择"
   fake-ip-filter-mode: blacklist
   fake-ip-filter:
     # LAN / 本地保留域
