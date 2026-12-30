@@ -41,8 +41,11 @@ AdGuardHome :53 → 127.0.0.1:7874 (mihomo DNS) → 国内解析器 / 代理节�
 - `fake-ip-filter` 只保留内网、国内账号/音乐/视频/银行、NTP、STUN；国外服务域名一律不列，避免被国内 DNS 解析。
 - `proxy-server-nameserver` 用国内解析器解析节点域名（节点 bootstrap 必需，不涉及用户访问的域名）。
 - `respect-rules: true` 下，DNS 上游连接按规则走：国内解析器命中 `GEOIP,CN` → DIRECT。
-- **UDP 路径例外**：mihomo 的 UDP 出站（vless/vmess/trojan/anytls/hysteria2/tuic/ss 等）在 `ListenPacketContext` 里先调 `Base.ResolveUDP` 本地解析目标域名，再按 IP 发包；因此走代理的 UDP 目标域名（STUN、QUIC 等）仍会查本地 `nameserver`。修复：`nameserver-policy` 把 8 个代理类规则集（`proxygfwlist,telegram,ai,openai,youtube,netflix,bahamut,proxymedia`）指向 `https://1.1.1.1/dns-query#🚀 节点选择`，查询经代理发出，国内 DNS 看不到；直连类规则集与未命中域名（`MATCH`）回落国内 `nameserver`。
-  - 已知边界：`nameserver-policy` 按域名/规则集匹配，不感知策略组当前选择。把某个直连类规则集对应的组手动切成代理时，该规则集域名的 UDP 仍会查国内 DNS；命中 `MATCH` 的未知域名同理。`🚀 节点选择` 被切成 `DIRECT` 时，1.1.1.1 直连在境内不可达，这些域名的 UDP 解析会失败。
+- **UDP 路径例外**：mihomo 的 UDP 出站（vless/vmess/trojan/anytls/hysteria2/tuic/ss 等）在 `ListenPacketContext` 里先调 `Base.ResolveUDP` 本地解析目标域名，再按 IP 发包；因此走代理的 UDP 目标域名（STUN、QUIC 等）仍会查本地 `nameserver`。修复（2026-12-31 改为按组绑定）：`nameserver-policy` 把 8 个代理类规则集逐条指向承载它们的流量组——
+  - `rule-set:proxygfwlist` → `1.1.1.1#🚀 节点选择`、`telegram` → `#📲 电报消息`、`ai,openai` → `#💬 Ai平台`、`youtube` → `#📹 油管视频`、`netflix` → `#🎥 奈飞视频`、`bahamut` → `#📺 巴哈姆特`、`proxymedia` → `#🌍 国外媒体`
+  - 这样 DoH 查询与流量走同一个组的同一个节点，GeoDNS 返回的 IP 对这条流量天然一致，不再需要手动调整「DNS 出口」；组内换节点两边同步切换
+- **直连出站专用解析器**：`direct-nameserver` = 国内四路 + `direct-nameserver-follow-policy: false`。`executor.go updateDNS` 中 `DirectResolver` 仅在 `direct-nameserver` 非空时创建（`dns/resolver.go:624`），非空时 `DirectHostResolver = DirectResolver`，direct 出站的 TCP/UDP 解析只走这里、不经过 policy。因此任何策略组切到 `DIRECT` 都不会触发「经代理 DoH 打 1.1.1.1」而失败；不配该项则 direct 出站回落主解析器、受 policy 影响。
+- **已知边界**：`nameserver-policy` 按域名/规则集匹配，不感知策略组当前选择。直连类规则集（`chinadomain`、`chinamedia`、`apple`、`microsoft` 等）对应的组被手动切成代理时，这些规则集域名的 UDP 仍查国内 `nameserver`；命中 `MATCH`（`🐟 漏网之鱼`）的未知域名同理。收编办法：`rules` 加 `DOMAIN-SUFFIX,example.com,<组>` 与 `nameserver-policy` 加 `"+.example.com": ["https://1.1.1.1/dns-query#<组>"]` 两处成对修改，改完刷新配置（重建 resolver、清掉旧污染缓存）。注意 `fake-ip-filter` 里的域名不要加进 policy——它们由主解析器直接解析、不走 outbound，组为 DIRECT 时会踩到 1.1.1.1 直连不可达。
 
 ## 4. 与 ACL4SSR Online Full 的差异
 
