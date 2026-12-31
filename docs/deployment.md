@@ -16,6 +16,21 @@
 2. 处理链添加「Add Nodes From Subscription」（后端类型名 `Add Proxies From Subscription Operator`），参数：
    - `sourceType=collection`，`sourceName=cc_subst`，`position=replace`（`includeUnsupportedProxy` 按需）。
    - 该操作符仅对 `mihomoConfig` / `mihomoProfile` 生效：解析模板 YAML → 把 collection 产出的 mihomo 节点写入 `proxies` 字段 → 重新 dump。
+   - **在其后追加「Script Operator」**（后端类型名 `Script Operator`，`args.content` 为脚本），为全部节点生成链式克隆体：
+
+```js
+// 链式出口克隆：为全部节点生成 ⛓ 前缀克隆体，dialer-proxy 指向 🔗 入口
+async function main(config) {
+  const proxies = Array.isArray(config.proxies) ? config.proxies : [];
+  const clones = proxies
+    .filter((p) => p && typeof p.name === 'string' && !p.name.startsWith('⛓'))
+    .map((p) => ({ ...p, name: `⛓ ${p.name}`, 'dialer-proxy': '🔗 入口' }));
+  return { ...config, proxies: proxies.concat(clones) };
+}
+```
+
+   - 文件类型（`mihomoConfig`）的脚本走 `main(config)`；这里操作的是最终 mihomo 配置，字段名必须写 `dialer-proxy`，不要写 `underlying-proxy`（后者只在 Sub-Store 内置转换器里才映射）。
+   - 验证：`/api/file/<name>` 输出中 `dialer-proxy` 出现次数 = 节点数（62），且 `🏠 出口` 成员 = `⏸ 不使用出口` + 全部克隆体。
 3. 建 file 类型 token（`type=file`、`name=<文件名>`），拿到分享地址：
    `https://<sub-store-host>/share/file/<name>?token=<token>`。
 4. 用 curl 验证返回包含注入后的节点与 `proxy-groups` / `rules`（模板里 `proxies: []` 已被替换）。
@@ -53,12 +68,21 @@ grep -n 'GEOIP,CN' /etc/openclash/substore.yaml
    - 打开 mihomo debug 日志后访问未知国外域名，日志不应出现该域名的 `[DNS] resolve ...`，只出现 `match Match using <代理>`。
    - 访问国内域名应命中 `RULE-SET(ChinaDomain)` 或 `GEOIP(cn)` 走 DIRECT，且只由国内解析器解析。
 
-## 4. 回滚
+## 4. 链式出口验收（可选功能）
+
+1. 刷新后 `clash -t` 通过；`/proxies` 中 `🏠 出口` 的 `all` = `⏸ 不使用出口` + 全部 `⛓` 克隆；`🚀 手动切换` / `♻️ 自动选择` / 地区组 `all` 中无 `⛓`。
+2. 默认状态（`🏠 出口=⏸ 不使用出口`、`🔗 入口=🚀 节点选择`）：`/connections` 与日志与未启用时一致，出口 IP 不变。
+3. 单跳：`🔗 入口=DIRECT`、`🏠 出口=⛓ <某节点>`、某流量组选 `🏠 出口` → 日志 `using <组>[⛓ <某节点>]`，出口 IP = 该节点出口。
+4. 两跳：`🔗 入口=♻️ 自动选择`、`🏠 出口=⛓ <另一节点>` → `/connections` 同时出现外层 `["⛓ <出口>","🏠 出口","<流量组>"]` 与内层 `["<入口节点>","♻️ 自动选择","🔗 入口"]`。
+5. 测完把 `🔗 入口` 改回 `🚀 节点选择`、`🏠 出口` 改回 `⏸ 不使用出口`、流量组改回原选择。
+6. 注意 OpenClash 生成的 `substore.yaml` 监听端口带 `authentication`（见文件内 `authentication:`），本机用 `curl -x http://127.0.0.1:<mixed-port> -U <user>:<pass>` 测试；`port` / `socks-port` 不是 mixed 端口。
+
+## 5. 回滚
 
 - 保留旧订阅配置（subconverter URL）与旧 `/etc/openclash/config/substore.yaml`；改回 `config_path` 与 `sub_convert=1` 后重启 OpenClash。
 - 若只是 DNS 行为异常：临时把 `nameserver` 恢复为 OpenClash 默认（`enable_custom_dns=1` 或从模板移除 `dns` 段）即可退回原状。
 
-## 5. 注意
+## 6. 注意
 
 - Sub-Store `sourceType=remote` 的 mihomoConfig 文件已在 2.46.1 实测通过（见第 2 节）；线上实例需设置 `SUB_STORE_FRONTEND_BACKEND_PATH` 才能执行操作符（现网已配置，否则报“脚本操作…必须设置 SUB_STORE_FRONTEND_BACKEND_PATH”）。
 - OpenClash `sub_convert=0` 路径：直接下载订阅 URL → `clash -t` 校验 → `yaml_sub_validate` 检查 `proxies`/`proxy-providers` 字段 → `yml_change.sh` 覆写。模板输出满足全部三项。
