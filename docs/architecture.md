@@ -8,7 +8,7 @@ Sub-Store (<sub-store-host>, v2.46.1)
   ├─ collection: cc_subst (Quick Setting + Sort)
   ├─ file: mihomoConfig, sourceType=remote → GitHub raw 拉本仓库模板
   │        处理链: Add Proxies From Subscription (collection=cc_subst, position=replace)
-  │                → Script Operator（克隆全部节点为 ⛓ 前缀，写 dialer-proxy: 🔗 入口）
+  │        （无 Script Operator；克隆体由 mihomo 的 proxy-providers 在路由器侧派生）
   └─ /share/file/<name>?token=…  → 返回完整配置（proxies 已注入）
             │
             ▼
@@ -58,25 +58,37 @@ AdGuardHome :53 → 127.0.0.1:7874 (mihomo DNS) → 国内解析器 / 代理节�
 | 规则集语法 `ruleset=` | `rule-providers`（`behavior: classical` + `format: text`）+ `RULE-SET` 规则 |
 | `GEOIP,CN` 默认会触发解析 | 追加 `no-resolve`，配合 fake-ip 避免本地 DNS 泄露 |
 
-## 5. 链式出口设计（2027-01-01）
+## 5. 链式出口设计（2027-01-01，2027-01-01 改为 provider 派生）
 
-目标：在不改变日常「节点 = 入口」操作习惯的前提下，允许给某个流量组额外挂一个落地出口；未选用时零影响。
+目标：在不改变日常「节点 = 入口」操作习惯的前提下，允许给某个流量组额外挂一个落地出口；未选用时零影响；模板与仓库不含任何 token，Sub-Store 侧不配置脚本。
 
 - **机制**：mihomo 的 `dialer-proxy`。`B.dialer-proxy: A` 表示 `本机 → A → B → 目标`。字段只能写在节点（proxy）上，指向的名字可以是策略组；`config/utils.go validateDialerProxies` 只校验名字存在与 proxy 链成环，不检查策略组引用关系，组间成环只能在运行时发生，因此必须靠模板结构避免。
 - **三个组**：
   - `🔗 入口`（select）：`🚀 节点选择`（默认）/ `♻️ 自动选择` / `🚀 手动切换` / 6 个地区组 / `DIRECT`。选 `DIRECT` = 无入口，克隆体退化为普通单节点。
   - `⏸ 不使用出口`（select，单成员 `🔗 入口`）：作为 `🏠 出口` 的默认项，语义是「不启用出口，跟随入口」。
-  - `🏠 出口`（select）：默认 `⏸ 不使用出口` + `include-all-proxies: true` + `filter: "^⛓"`（收全部克隆体，不加 `DIRECT`）。
-- **克隆体**：Sub-Store「Script Operator」（文件类型走 `main(config)`）对注入后的全部节点复制一份，`name = "⛓ " + 原名`、`'dialer-proxy': '🔗 入口'`。注意这是最终 mihomo 配置，字段必须直接写 `dialer-proxy`；`underlying-proxy` 只在 Sub-Store 内置转换器里才会被映射。
-- **防环**：`🚀 节点选择` 不放 `🏠 出口`（否则 `出口 → ⏸ → 入口 → 节点选择 → 出口`）；`🚀 手动切换`、`♻️ 自动选择`、6 个地区组、`🎥 奈飞节点`、`🎶 网易音乐` 加 `exclude-filter: "^⛓"`，克隆体不进自动测速与地区组。实测 `filter` 与 `exclude-filter` 同时配置时先 filter 收窄再 exclude；`exclude-filter` 只作用于 `include-all-proxies`/代理集合引入的节点。
+  - `🏠 出口`（select）：`proxies: [⏸ 不使用出口]` + `use: [exit_nodes]`；不加 `DIRECT`。
+- **克隆体（mihomo 原生，无脚本）**：模板顶层 `proxy-providers.exit_nodes`：
+  ```yaml
+  proxy-providers:
+    exit_nodes:
+      type: file
+      path: config/substore.yaml     # 模板写的路径；OpenClash Step 3 会改写为 ./proxy_provider/substore.yaml
+      interval: 3600
+      dialer-proxy: "🔗 入口"
+      override:
+        additional-prefix: "⛓ "
+  ```
+  OpenClash 的 `/etc/init.d/openclash` 在 Step 3 末尾无条件把每个 `proxy-providers` 的 `path` 改写成 `./proxy_provider/<basename>` 但不复制文件；因此在 `/etc/openclash/custom/openclash_custom_overwrite.sh`（路径改写之前执行，`$1` 为当前临时配置）里追加 `cp -f "$1" /etc/openclash/proxy_provider/substore.yaml`，详见 `deployment.md` §3.4。复制的是当前处理后的配置，provider 只读其中 `proxies:` 字段，所以不会递归。
+  源码依据（mihomo Alpha）：`adapter/provider/parser.go` 的 `proxyProviderSchema.DialerProxy`；`adapter/provider/provider.go:440` 对 provider 内每个节点 `mapping["dialer-proxy"] = dialerProxy`；`adapter/provider/override.go` 的 `overrideSchema` 支持 `additional-prefix`。文件里就是 Sub-Store 注入后的原始节点（`proxies:` 字段）。
+- **为什么不用 Sub-Store 脚本**：脚本版（对每个节点复制并写 `dialer-proxy`）也能用，但每次渲染都依赖 Sub-Store 的 Script Operator 配置；provider 版把克隆逻辑完全放进模板，Sub-Store 只保留「模板链接 + Add Proxies From Subscription」两个动作。最初还试过「克隆体进 `proxies:` + `exclude-filter: "^⛓"`」，provider 版下克隆体不在 `proxies:`，`include-all-proxies`（只收 `proxies:`，见 `config/config.go:915/948` 的 `AllProxies`/`AllProviders` 分开收集）天然看不到它们，`exclude-filter` 已全部删除。
+- **为什么不把节点也放 provider（URL 源）**：`proxy-providers` 的 `type: http` 需要把 collection 分享 URL（含 token）写进模板；本仓库是公开仓库，token 入仓即泄露节点。所以节点注入仍留在 Sub-Store，provider 只读路由器本地文件（路径不含任何秘密）。
+- **防环**：`🚀 节点选择` 不放 `🏠 出口`（否则 `出口 → ⏸ → 入口 → 节点选择 → 出口`）。
 - **流量组接入**：电报 / Ai / 油管 / 奈飞视频 / 巴哈姆特 / 国外媒体 / 漏网之鱼 7 个组，在 `🚀 节点选择` 之后加 `🏠 出口`（不提前排序）。
-- **验证（117 生产实例，2027-01-01）**：
-  - 默认：`🏠 出口=⏸ 不使用出口`、`🔗 入口=🚀 节点选择` → 日志 `🐟 漏网之鱼[🇺🇸 vt_CN2 美国 01]`，出口 IP 88.135.155.61，与未启用一致。
-  - 单跳：`🔗 入口=DIRECT`、`🏠 出口=⛓ 🇺🇸 vt_CN2 美国 01`、`🐟 漏网之鱼=🏠 出口` → 日志 `🐟 漏网之鱼[⛓ 🇺🇸 vt_CN2 美国 01]`，出口 IP 88.135.155.61。
-  - 两跳：`🔗 入口=♻️ 自动选择`（当时选到 `🇭🇰 ncloud 香港 07`）→ `/connections` 外层 `["⛓ 🇺🇸 vt_CN2 美国 01","🏠 出口","🐟 漏网之鱼"]`、内层 `["🇭🇰 ncloud 香港 07","♻️ 自动选择","🔗 入口"]`。
-  - 换出口：`🏠 出口=⛓ 🇭🇰 ncloud 香港 07` → 出口 IP 变为 112.120.48.158。
-  - 恢复默认后出口 IP 回到 88.135.155.61，其他流量组不受影响。
-- **已知边界**：OpenClash 落盘时把 emoji 写成 YAML `\U0001F517` 转义（解析等价，不影响运行）；`🎥 奈飞节点` 仍匹配 0 个节点回退 COMPATIBLE（未处理）；链式代理不改变 DNS 的 `nameserver-policy`（DoH 仍按流量组选择，出口组选中后 DoH 走的是流量组本身，见 §3 的「已知边界」）。
+- **验证（117，2027-01-01）**：
+  - 临时实例（自引用 provider）：`🏠 出口` 62 个 `⛓` 克隆、`🚀 手动切换` 0 个；单跳 `入口=DIRECT` → 出口 IP 88.135.155.61；两跳 `入口=♻️ 自动选择`（`🇺🇸 zgo 美国 03`）→ `/connections` 外层 `["⛓ 🇺🇸 vt_CN2 美国 01","🏠 出口","🐟 漏网之鱼"]`、内层 `["🇺🇸 zgo 美国 03","♻️ 自动选择","🔗 入口"]`。
+  - 生产（provider 版，03:42 刷新后）：`🏠 出口` 62 个 `⛓`、自动组 0 个；默认选择链未变；单跳 `入口=DIRECT` → 日志 `🐟 漏网之鱼[⛓ 🇺🇸 vt_CN2 美国 01]`、出口 IP 88.135.155.61；两跳 `入口=♻️ 自动选择`（`🇭🇰 ncloud 香港 08`）→ 外层 `["⛓ 🇺🇸 vt_CN2 美国 01","🏠 出口","🐟 漏网之鱼"]`、内层 `["🇭🇰 ncloud 香港 08","♻️ 自动选择","🔗 入口"]`；恢复默认后出口 IP 88.135.155.61。
+  - 脚本版时期也验证过换出口：`⛓ 🇭🇰 ncloud 香港 07` → 出口 IP 112.120.48.158。
+- **已知边界**：OpenClash 落盘时把 emoji 写成 YAML `\U0001F517` 转义（解析等价，不影响运行）；`🎥 奈飞节点` 仍匹配 0 个节点回退 COMPATIBLE（未处理）；`nameserver-policy` 的 `#组名` 在查询时按该组当前选择递归解析，流量组选 `🏠 出口` 时 DoH 走同一条链；但没有 policy 条目的 `🐟 漏网之鱼`（MATCH）与直连类规则集 UDP 域名仍走国内解析器（见 §3）。
 
 ## 6. 约束
 

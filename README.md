@@ -5,7 +5,7 @@
 - **结构自维护**：全局项、DNS、31 个 rule-provider、32 个策略组（ACL4SSR 结构 29 个 + 链式出口 3 个）、33 条规则，都在本仓库的模板里。
 - **数据引用 ACL4SSR**：规则集 `.list` 直接指向 `ACL4SSR/ACL4SSR`，自动跟随上游更新，本仓库不复制规则内容。
 - **节点不落库**：`proxies: []` 只是占位，运行时由 Sub-Store 的「Add Nodes From Subscription」从 collection 注入。
-- **链式出口（可选，平时不启用）**：`🔗 入口` / `⏸ 不使用出口` / `🏠 出口` 三个组 + Sub-Store 脚本生成的 `⛓ <原名>` 克隆体（`dialer-proxy: 🔗 入口`）。未把 `🏠 出口` 选进流量组时，行为与单节点完全一致。
+- **链式出口（可选，平时不启用）**：`🔗 入口` / `⏸ 不使用出口` / `🏠 出口` 三个组 + `proxy-providers.exit_nodes` 派生的 `⛓ <原名>` 克隆体（`dialer-proxy: 🔗 入口`）。未把 `🏠 出口` 选进流量组时，行为与单节点完全一致。
 - **DNS 策略**：默认 `nameserver` 只保留国内解析器；走代理的 TCP 域名交给代理节点远端解析；走代理的 UDP 域名（mihomo 出站会先本地解析）经 `nameserver-policy` 按规则集逐条改走「经对应流量组出去的境外 DoH」（`1.1.1.1#<组名>`）；直连出站另走 `direct-nameserver`（国内四路）。
 
 ## 目录结构
@@ -18,7 +18,7 @@ mihomo-config/
 ├─ .githooks/
 │  └─ pre-commit                 提交前调用 tools/check_secrets.py 扫描暂存文件
 ├─ templates/
-│  └─ mihomo-template.yaml       唯一主模板（811 行）：dns / proxies 占位 / rule-providers / proxy-groups / rules
+│  └─ mihomo-template.yaml       唯一主模板（819 行）：dns / proxies 占位 / rule-providers / proxy-groups / rules
 ├─ docs/
 │  ├─ architecture.md            链路与设计说明：数据流、OpenClash 生成配置时保留/覆盖哪些字段、DNS 设计
 │  ├─ deployment.md              部署手册：Sub-Store「文件」+ GitHub raw + file token + OpenClash uci 改动与验收
@@ -41,7 +41,7 @@ mihomo-config/
 ## 用法
 
 1. 仓库推到 GitHub（公开即可，模板本身不含个人敏感信息，红线见 `docs/security.md`）。
-2. Sub-Store 新建「文件 / mihomo 配置 (mihomoConfig)」，`sourceType=remote` 指向模板的 raw 地址；处理链加「Add Nodes From Subscription」，`sourceType=collection`、`sourceName=cc_subst`、`position=replace`；再加一个「Script Operator」生成链式克隆体（脚本见 `docs/deployment.md` §2）。
+2. Sub-Store 新建「文件 / mihomo 配置 (mihomoConfig)」，`sourceType=remote` 指向模板的 raw 地址；处理链只加「Add Nodes From Subscription」，`sourceType=collection`、`sourceName=cc_subst`、`position=replace`。不需要 Script Operator —— 链式克隆体由模板里的 `proxy-providers` 在 mihomo 侧派生。
 3. 用 file token 生成 `/share/file/<名字>?token=…`，填进 OpenClash 订阅地址，并关闭 OpenClash 的订阅转换。
 4. OpenClash 侧必须同时满足：`enable_custom_dns=0`、`custom_fakeip_filter=0`、`enable_respect_rules=1`（原因与步骤见 `docs/deployment.md`）。
 
@@ -57,13 +57,14 @@ mihomo-config/
 |---|---|---|---|
 | `🔗 入口` | select | `🚀 节点选择` | 前置跳；含 `🚀 节点选择` / `♻️ 自动选择` / `🚀 手动切换` / 6 个地区组 / `DIRECT`（选 `DIRECT` = 无入口） |
 | `⏸ 不使用出口` | select | `🔗 入口` | 单成员包装组，避免「不选出口」与「选了入口组」混淆 |
-| `🏠 出口` | select | `⏸ 不使用出口` | `include-all-proxies: true` + `filter: "^⛓"`，收集全部克隆体；不加 `DIRECT` |
+| `🏠 出口` | select | `⏸ 不使用出口` | `proxies: [⏸ 不使用出口]` + `use: [exit_nodes]`（provider 克隆体）；不加 `DIRECT` |
 
-- 克隆体由 Sub-Store 脚本生成：对每个节点复制一份，名称加 `⛓ ` 前缀，写 `dialer-proxy: 🔗 入口`（mihomo 最终配置里字段名就是 `dialer-proxy`，不是 Sub-Store 内部的 `underlying-proxy`）。
-- 防环：`🚀 节点选择` 不含 `🏠 出口`；克隆体被 `exclude-filter: "^⛓"` 挡在自动/地区/奈飞/网易组外，避免 `出口 → 入口 → 节点选择 → 出口`。
+- 克隆体由 mihomo 原生 `proxy-providers.exit_nodes` 派生：`type: file`，`path: config/substore.yaml`（OpenClash 下载的原始订阅文件，里面有 Sub-Store 注入的原始节点），`dialer-proxy: "🔗 入口"`，`override.additional-prefix: "⛓ "`。模板不含任何 URL 与 token。
+- 克隆体不进 `proxies:`，所以 `include-all-proxies: true` 的组（手动切换 / 自动选择 / 地区组 / 奈飞 / 网易）天然看不到它们，不需要 `exclude-filter`。
+- 防环：`🚀 节点选择` 不含 `🏠 出口`，否则 `出口 → 入口 → 节点选择 → 出口` 成环。
 - 流量组（电报 / Ai / 油管 / 奈飞视频 / 巴哈姆特 / 国外媒体 / 漏网之鱼）里的 `🏠 出口` 排在 `🚀 节点选择` 之后，不提前。
 - 默认状态（出口 = `⏸ 不使用出口`）下链路为 `🔗 入口 → 🚀 节点选择 → 🚀 手动切换 → 节点`，与未启用时一致。
-- 节点增删后克隆体由 Sub-Store 每次渲染自动重建，无需改模板。
+- 节点增删后：OpenClash 刷新订阅 → mihomo 重启 → provider 重读同一份文件，克隆体自动跟随，无需改模板。
 
 ## 本地校验
 
