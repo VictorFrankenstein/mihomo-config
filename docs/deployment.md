@@ -16,17 +16,32 @@
 2. 处理链添加「Add Nodes From Subscription」（后端类型名 `Add Proxies From Subscription Operator`），参数：
    - `sourceType=collection`，`sourceName=cc_subst`，`position=replace`（`includeUnsupportedProxy` 按需）。
    - 该操作符仅对 `mihomoConfig` / `mihomoProfile` 生效：解析模板 YAML → 把 collection 产出的 mihomo 节点写入 `proxies` 字段 → 重新 dump。
-   - **不要加 Script Operator**。链式克隆体由模板里的 `proxy-providers.exit_nodes` 在 mihomo 侧派生（`type: file`、`path: config/substore.yaml`、`dialer-proxy: 🔗 入口`、`override.additional-prefix: "⛓ "`），Sub-Store 侧只需「模板链接 + Add Proxies From Subscription」。
-   - 验证：`/api/file/<name>` 输出中 `proxies` 只有原始节点（无 `⛓`、无 `dialer-proxy`），模板含 `proxy-providers:` 与 `exit_nodes`。
+   - **在其后追加「Script Operator」**（后端类型名 `Script Operator`，`args.content` 为脚本），为全部节点生成链式克隆体：
+
+```js
+// 链式出口克隆：为全部节点生成 ⛓ 前缀克隆体，dialer-proxy 指向 🔗 入口
+async function main(config) {
+  const proxies = Array.isArray(config.proxies) ? config.proxies : [];
+  const clones = proxies
+    .filter((p) => p && typeof p.name === 'string' && !p.name.startsWith('⛓'))
+    .map((p) => ({ ...p, name: `⛓ ${p.name}`, 'dialer-proxy': '🔗 入口' }));
+  return { ...config, proxies: proxies.concat(clones) };
+}
+```
+
+   - 文件类型（`mihomoConfig`）的脚本走 `main(config)`；这里操作的是最终 mihomo 配置，字段名必须写 `dialer-proxy`，不要写 `underlying-proxy`（后者只在 Sub-Store 内置转换器里才映射）。
+   - 验证：`/api/file/<name>` 输出中 `dialer-proxy` 出现次数 = 节点数（62），且 `🏠 出口` 成员 = `⏸ 不使用出口` + 全部克隆体。
 3. 建 file 类型 token（`type=file`、`name=<文件名>`），拿到分享地址：
    `https://<sub-store-host>/share/file/<name>?token=<token>`。
 4. 用 curl 验证返回包含注入后的节点与 `proxy-groups` / `rules`（模板里 `proxies: []` 已被替换）。
 
-**已实测（2026-12-30，113 上用数据副本起临时实例，未动线上数据）**：
+**已实测（2026-12-30，主机 B 上用数据副本起临时实例，未动线上数据）**：
 - 模板放本地 HTTP 作为 remote 源 + 上述操作符 → `GET /share/file/<name>?token=…` 返回 **HTTP 200 / 45,987 字节**；
 - 输出结构完整：`proxies`（已注入，含 3 个 tuic）、`dns`（nameserver 仅国内、无 fallback、`GEOIP,CN,…,no-resolve`）、31 个 `rule-providers`、29 个 `proxy-groups`、33 条 `rules`；无 `_subName` 等内部字段；
 - 输出与请求 UA 无关（`curl` 与 `clash.meta` 取回内容逐字节一致）；
-- 输出在 117 上 `clash -t` 通过；113 → `raw.githubusercontent.com` 实测 200（0.2s）。
+- 输出在主机 A（路由器）上 `clash -t` 通过；主机 B → `raw.githubusercontent.com` 实测 200（0.2s）。
+
+> 主机 A = OpenClash 路由器，主机 B = Sub-Store 所在主机。处理链里的 Script Operator 只需配置一次：节点增删、模板更新都由每次渲染自动重建克隆体，无需再改 Sub-Store 或模板。
 
 ## 3. OpenClash 侧
 
@@ -50,27 +65,14 @@ grep -n 'GEOIP,CN' /etc/openclash/substore.yaml
 # 期望：GEOIP,CN,...,no-resolve
 ```
 
-4. **链式 provider 的本地文件（必需，一次性配置）**：OpenClash 的 `/etc/init.d/openclash` Step 3 末尾会无条件把每个 `proxy-providers` 的 `path` 改写成 `./proxy_provider/<basename>`（模板里的 `config/substore.yaml` 变成 `./proxy_provider/substore.yaml`），但不复制文件。因此要在 OpenClash 已有的自定义覆写钩子 `/etc/openclash/custom/openclash_custom_overwrite.sh`（在路径改写之前执行，参数 `$1` 是当前处理后的临时配置）里追加：
-
-```sh
-# 链式出口 provider：把当前配置复制到 proxy_provider/，供 exit_nodes provider 读取（只读 proxies: 字段）
-if [ -n "$1" ] && [ -f "$1" ]; then
-   mkdir -p /etc/openclash/proxy_provider
-   cp -f "$1" /etc/openclash/proxy_provider/substore.yaml
-fi
-```
-
-   - 放在脚本 `exit 0` 之前；改完刷新订阅，确认 `/etc/openclash/proxy_provider/substore.yaml` 存在且含 `proxies:`。
-   - 另外订阅的 `de_ex_keyword`（如 `官网`）会被 OpenClash 自动写成 provider 的 `exclude-filter`，属正常；若节点名含该关键字会被克隆体排除。
-5. 验收：
+4. 验收：
    - 客户端（经 AdGuardHome :53）查询未知国外域名返回 `198.18.x.x`（fake-ip）。
    - 打开 mihomo debug 日志后访问未知国外域名，日志不应出现该域名的 `[DNS] resolve ...`，只出现 `match Match using <代理>`。
    - 访问国内域名应命中 `RULE-SET(ChinaDomain)` 或 `GEOIP(cn)` 走 DIRECT，且只由国内解析器解析。
 
 ## 4. 链式出口验收（可选功能）
 
-1. 刷新后 `clash -t` 通过；`/proxies` 中 `🏠 出口` 的 `all` = `⏸ 不使用出口` + 全部 `⛓` 克隆（来自 provider）；`🚀 手动切换` / `♻️ 自动选择` / 地区组 `all` 中无 `⛓`（provider 节点不进 `proxies:`）。
-   - provider 读的是 `/etc/openclash/proxy_provider/substore.yaml`（模板写 `config/substore.yaml`，被 OpenClash 改写为 `./proxy_provider/substore.yaml`；由自定义覆写钩子复制生成）。若 `🏠 出口` 只有 `⏸ 不使用出口`，先检查该文件是否存在、是否含 `proxies:`，以及钩子是否放在 `exit 0` 之前。
+1. 刷新后 `clash -t` 通过；`/proxies` 中 `🏠 出口` 的 `all` = `⏸ 不使用出口` + 全部 `⛓` 克隆；`🚀 手动切换` / `♻️ 自动选择` / 地区组 `all` 中无 `⛓`（`exclude-filter: "^⛓"` 生效）。若 `🏠 出口` 只有 `⏸ 不使用出口`，先检查 Sub-Store 文件的处理链里是否有 Script Operator、脚本是否返回了 `proxies` 拼接结果。
 2. 默认状态（`🏠 出口=⏸ 不使用出口`、`🔗 入口=🚀 节点选择`）：`/connections` 与日志与未启用时一致，出口 IP 不变。
 3. 单跳：`🔗 入口=DIRECT`、`🏠 出口=⛓ <某节点>`、某流量组选 `🏠 出口` → 日志 `using <组>[⛓ <某节点>]`，出口 IP = 该节点出口。
 4. 两跳：`🔗 入口=♻️ 自动选择`、`🏠 出口=⛓ <另一节点>` → `/connections` 同时出现外层 `["⛓ <出口>","🏠 出口","<流量组>"]` 与内层 `["<入口节点>","♻️ 自动选择","🔗 入口"]`。
