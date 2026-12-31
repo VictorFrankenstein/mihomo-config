@@ -4,6 +4,9 @@
 # 用法：作为 Sub-Store「文件 / mihomo 配置 (mihomoConfig)」的内容（sourceType=remote 时由
 #       Sub-Store 从 GitHub raw 拉取本文件），处理链加「Add Nodes From Subscription」从
 #       collection 注入节点，替换下面的 proxies 占位，再经 /share/file/... 给 OpenClash。
+#       链式克隆体不需要 Sub-Store 脚本：mihomo 用 proxy-providers（type: file，指向 OpenClash
+#       下载的订阅文件 config/substore.yaml）把同一份节点再读一遍，provider 级 dialer-proxy 指向
+#       🔗 入口，override.additional-prefix 加 "⛓ " 前缀。Sub-Store 侧只需配置模板链接 + 注入节点。
 #
 # 约定：
 #   - proxies 永远保持占位，绝不在此文件写任何节点凭据
@@ -25,6 +28,23 @@ unified-delay: true
 tcp-concurrent: true
 
 proxies: []
+
+# -----------------------------------------------------------------------------
+# 链式出口克隆体（mihomo 原生，无脚本）：
+#   节点源 = OpenClash 下载到本地的订阅文件（含 Sub-Store 注入的原始节点），provider 再读一遍，
+#   给每个节点加 dialer-proxy: 🔗 入口 与 "⛓ " 前缀。克隆体只进 🏠 出口 组（use: exit_nodes），
+#   不进 proxies:，所以 include-all-proxies 的组（手动切换 / 自动选择 / 地区组 / 奈飞 / 网易）
+#   天然看不到它们，无需 exclude-filter。模板不含任何 URL 与 token。
+#   path 相对 mihomo 的 -d 目录（/etc/openclash），即 OpenClash 的原始订阅文件位置。
+# -----------------------------------------------------------------------------
+proxy-providers:
+  exit_nodes:
+    type: file
+    path: config/substore.yaml
+    interval: 3600
+    dialer-proxy: "🔗 入口"
+    override:
+      additional-prefix: "⛓ "
 
 # -----------------------------------------------------------------------------
 # DNS：国内域名走国内解析；走代理的域名尽量远端解析，UDP 经代理侧 DoH 解析
@@ -426,8 +446,9 @@ rule-providers:
 
 # -----------------------------------------------------------------------------
 # 策略组：32 个，结构与 ACL4SSR Online Full 对齐；另加 3 个链式出口组（🔗 入口 / ⏸ 不使用出口 / 🏠 出口）
-#   - include-all-proxies: 由 mihomo 自动纳入 proxies 里的全部节点（模板不枚举节点）
-#   - filter: 对应 ACL4SSR 里的正则成员；exclude-filter "^⛓" 把链式克隆体挡在自动/地区组之外
+#   - include-all-proxies: 由 mihomo 自动纳入 proxies 里的全部节点（模板不枚举节点；不含 provider 节点）
+#   - filter: 对应 ACL4SSR 里的正则成员
+#   - 🏠 出口 用 use: exit_nodes 取 provider 克隆体（⛓ 前缀 + dialer-proxy: 🔗 入口）
 # -----------------------------------------------------------------------------
 proxy-groups:
   - name: "🚀 节点选择"
@@ -446,19 +467,16 @@ proxy-groups:
   - name: "🚀 手动切换"
     type: select
     include-all-proxies: true
-    exclude-filter: "^⛓"
-
   - name: "♻️ 自动选择"
     type: url-test
     include-all-proxies: true
-    exclude-filter: "^⛓"
     url: "http://www.gstatic.com/generate_204"
     interval: 300
     tolerance: 50
 
   # --- 链式出口（可选功能，平时不使用） ---------------------------------------
   # 链路：本机 → 🔗 入口 的选中项 → 🏠 出口 选中的 ⛓ 克隆体 → 目标
-  #   - ⛓ 克隆体由 Sub-Store 脚本生成（复制每个节点并写 dialer-proxy: 🔗 入口）
+  #   - ⛓ 克隆体由 proxy-providers.exit_nodes 生成（读 config/substore.yaml + dialer-proxy + ⛓ 前缀）
   #   - 🔗 入口 选 DIRECT = 无入口（克隆体退化为普通单节点，直连出口服务器）
   #   - 🏠 出口 默认选 ⏸ 不使用出口 → 跟随 🔗 入口，等价于未启用出口
   #   - 不要在 🚀 节点选择 里放 🏠 出口：出口 → 入口 → 节点选择 → 出口 会成环
@@ -485,8 +503,8 @@ proxy-groups:
     type: select
     proxies:
       - "⏸ 不使用出口"
-    include-all-proxies: true
-    filter: "^⛓"
+    use:
+      - exit_nodes
 
   - name: "📲 电报消息"
     type: select
@@ -676,8 +694,6 @@ proxy-groups:
       - "♻️ 自动选择"
     include-all-proxies: true
     filter: "(网易|音乐|解锁|Music|NetEase)"
-    exclude-filter: "^⛓"
-
   - name: "🎯 全球直连"
     type: select
     proxies:
@@ -716,7 +732,6 @@ proxy-groups:
     type: url-test
     include-all-proxies: true
     filter: "(港|HK|hk|Hong Kong|HongKong|hongkong)"
-    exclude-filter: "^⛓"
     url: "http://www.gstatic.com/generate_204"
     interval: 300
     tolerance: 50
@@ -725,7 +740,6 @@ proxy-groups:
     type: url-test
     include-all-proxies: true
     filter: "(日本|川日|东京|大阪|泉日|埼玉|沪日|深日|JP|Japan)"
-    exclude-filter: "^⛓"
     url: "http://www.gstatic.com/generate_204"
     interval: 300
     tolerance: 50
@@ -734,7 +748,6 @@ proxy-groups:
     type: url-test
     include-all-proxies: true
     filter: "(美|波特兰|达拉斯|俄勒冈|凤凰城|费利蒙|硅谷|拉斯维加斯|洛杉矶|圣何塞|圣克拉拉|西雅图|芝加哥|US|United States)"
-    exclude-filter: "^⛓"
     url: "http://www.gstatic.com/generate_204"
     interval: 300
     tolerance: 150
@@ -743,7 +756,6 @@ proxy-groups:
     type: url-test
     include-all-proxies: true
     filter: "(台|新北|彰化|TW|Taiwan)"
-    exclude-filter: "^⛓"
     url: "http://www.gstatic.com/generate_204"
     interval: 300
     tolerance: 50
@@ -752,7 +764,6 @@ proxy-groups:
     type: url-test
     include-all-proxies: true
     filter: "(新加坡|坡|狮城|SG|Singapore)"
-    exclude-filter: "^⛓"
     url: "http://www.gstatic.com/generate_204"
     interval: 300
     tolerance: 50
@@ -761,7 +772,6 @@ proxy-groups:
     type: url-test
     include-all-proxies: true
     filter: "(KR|Korea|KOR|首尔|韩|韓)"
-    exclude-filter: "^⛓"
     url: "http://www.gstatic.com/generate_204"
     interval: 300
     tolerance: 50
@@ -770,8 +780,6 @@ proxy-groups:
     type: select
     include-all-proxies: true
     filter: "(NF|奈飞|解锁|Netflix|NETFLIX|Media)"
-    exclude-filter: "^⛓"
-
 # -----------------------------------------------------------------------------
 # 规则：顺序与 ACL4SSR Online Full 一致
 # -----------------------------------------------------------------------------
