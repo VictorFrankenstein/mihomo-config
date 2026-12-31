@@ -425,9 +425,9 @@ rule-providers:
     interval: 86400
 
 # -----------------------------------------------------------------------------
-# 策略组：29 个，结构与 ACL4SSR Online Full 对齐
+# 策略组：32 个，结构与 ACL4SSR Online Full 对齐；另加 3 个链式出口组（🔗 入口 / ⏸ 不使用出口 / 🏠 出口）
 #   - include-all-proxies: 由 mihomo 自动纳入 proxies 里的全部节点（模板不枚举节点）
-#   - filter: 对应 ACL4SSR 里的正则成员
+#   - filter: 对应 ACL4SSR 里的正则成员；exclude-filter "^⛓" 把链式克隆体挡在自动/地区组之外
 # -----------------------------------------------------------------------------
 proxy-groups:
   - name: "🚀 节点选择"
@@ -446,18 +446,53 @@ proxy-groups:
   - name: "🚀 手动切换"
     type: select
     include-all-proxies: true
+    exclude-filter: "^⛓"
 
   - name: "♻️ 自动选择"
     type: url-test
     include-all-proxies: true
+    exclude-filter: "^⛓"
     url: "http://www.gstatic.com/generate_204"
     interval: 300
     tolerance: 50
+
+  # --- 链式出口（可选功能，平时不使用） ---------------------------------------
+  # 链路：本机 → 🔗 入口 的选中项 → 🏠 出口 选中的 ⛓ 克隆体 → 目标
+  #   - ⛓ 克隆体由 Sub-Store 脚本生成（复制每个节点并写 dialer-proxy: 🔗 入口）
+  #   - 🔗 入口 选 DIRECT = 无入口（克隆体退化为普通单节点，直连出口服务器）
+  #   - 🏠 出口 默认选 ⏸ 不使用出口 → 跟随 🔗 入口，等价于未启用出口
+  #   - 不要在 🚀 节点选择 里放 🏠 出口：出口 → 入口 → 节点选择 → 出口 会成环
+  - name: "🔗 入口"
+    type: select
+    proxies:
+      - "🚀 节点选择"
+      - "♻️ 自动选择"
+      - "🚀 手动切换"
+      - "🇭🇰 香港节点"
+      - "🇨🇳 台湾节点"
+      - "🇸🇬 狮城节点"
+      - "🇯🇵 日本节点"
+      - "🇺🇲 美国节点"
+      - "🇰🇷 韩国节点"
+      - DIRECT
+
+  - name: "⏸ 不使用出口"
+    type: select
+    proxies:
+      - "🔗 入口"
+
+  - name: "🏠 出口"
+    type: select
+    proxies:
+      - "⏸ 不使用出口"
+    include-all-proxies: true
+    filter: "^⛓"
 
   - name: "📲 电报消息"
     type: select
     proxies:
       - "🚀 节点选择"
+      - "🏠 出口"
       - "♻️ 自动选择"
       - "🇸🇬 狮城节点"
       - "🇭🇰 香港节点"
@@ -472,6 +507,7 @@ proxy-groups:
     type: select
     proxies:
       - "🚀 节点选择"
+      - "🏠 出口"
       - "♻️ 自动选择"
       - "🇸🇬 狮城节点"
       - "🇭🇰 香港节点"
@@ -486,6 +522,7 @@ proxy-groups:
     type: select
     proxies:
       - "🚀 节点选择"
+      - "🏠 出口"
       - "♻️ 自动选择"
       - "🇸🇬 狮城节点"
       - "🇭🇰 香港节点"
@@ -501,6 +538,7 @@ proxy-groups:
     proxies:
       - "🎥 奈飞节点"
       - "🚀 节点选择"
+      - "🏠 出口"
       - "♻️ 自动选择"
       - "🇸🇬 狮城节点"
       - "🇭🇰 香港节点"
@@ -516,6 +554,7 @@ proxy-groups:
     proxies:
       - "🇨🇳 台湾节点"
       - "🚀 节点选择"
+      - "🏠 出口"
       - "🚀 手动切换"
       - DIRECT
 
@@ -530,6 +569,7 @@ proxy-groups:
     type: select
     proxies:
       - "🚀 节点选择"
+      - "🏠 出口"
       - "♻️ 自动选择"
       - "🇭🇰 香港节点"
       - "🇨🇳 台湾节点"
@@ -636,6 +676,7 @@ proxy-groups:
       - "♻️ 自动选择"
     include-all-proxies: true
     filter: "(网易|音乐|解锁|Music|NetEase)"
+    exclude-filter: "^⛓"
 
   - name: "🎯 全球直连"
     type: select
@@ -660,6 +701,7 @@ proxy-groups:
     type: select
     proxies:
       - "🚀 节点选择"
+      - "🏠 出口"
       - "♻️ 自动选择"
       - DIRECT
       - "🇭🇰 香港节点"
@@ -674,6 +716,7 @@ proxy-groups:
     type: url-test
     include-all-proxies: true
     filter: "(港|HK|hk|Hong Kong|HongKong|hongkong)"
+    exclude-filter: "^⛓"
     url: "http://www.gstatic.com/generate_204"
     interval: 300
     tolerance: 50
@@ -682,6 +725,7 @@ proxy-groups:
     type: url-test
     include-all-proxies: true
     filter: "(日本|川日|东京|大阪|泉日|埼玉|沪日|深日|JP|Japan)"
+    exclude-filter: "^⛓"
     url: "http://www.gstatic.com/generate_204"
     interval: 300
     tolerance: 50
@@ -690,6 +734,7 @@ proxy-groups:
     type: url-test
     include-all-proxies: true
     filter: "(美|波特兰|达拉斯|俄勒冈|凤凰城|费利蒙|硅谷|拉斯维加斯|洛杉矶|圣何塞|圣克拉拉|西雅图|芝加哥|US|United States)"
+    exclude-filter: "^⛓"
     url: "http://www.gstatic.com/generate_204"
     interval: 300
     tolerance: 150
@@ -698,6 +743,7 @@ proxy-groups:
     type: url-test
     include-all-proxies: true
     filter: "(台|新北|彰化|TW|Taiwan)"
+    exclude-filter: "^⛓"
     url: "http://www.gstatic.com/generate_204"
     interval: 300
     tolerance: 50
@@ -706,6 +752,7 @@ proxy-groups:
     type: url-test
     include-all-proxies: true
     filter: "(新加坡|坡|狮城|SG|Singapore)"
+    exclude-filter: "^⛓"
     url: "http://www.gstatic.com/generate_204"
     interval: 300
     tolerance: 50
@@ -714,6 +761,7 @@ proxy-groups:
     type: url-test
     include-all-proxies: true
     filter: "(KR|Korea|KOR|首尔|韩|韓)"
+    exclude-filter: "^⛓"
     url: "http://www.gstatic.com/generate_204"
     interval: 300
     tolerance: 50
@@ -722,6 +770,7 @@ proxy-groups:
     type: select
     include-all-proxies: true
     filter: "(NF|奈飞|解锁|Netflix|NETFLIX|Media)"
+    exclude-filter: "^⛓"
 
 # -----------------------------------------------------------------------------
 # 规则：顺序与 ACL4SSR Online Full 一致
